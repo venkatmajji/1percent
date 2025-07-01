@@ -1,4 +1,4 @@
-# screener_app.py – 1% Upside Daily Stock Screener (debug v4)
+# screener_app.py – 1% Upside Daily Stock Screener (debug v5)
 """
 Streamlit screener that identifies stocks likely to move ≥ 1 % intraday.
 
@@ -79,7 +79,7 @@ def screen_stocks(tickers: list[str]) -> pd.DataFrame:
             st.warning(f"⚠️ {ticker}: insufficient data returned")
             continue
 
-        close = data["Close"]
+        close = data["Close"].dropna()  # ensure no NaNs
         ema50 = ema(close, 50).iloc[-1]
         ema200 = ema(close, 200).iloc[-1]
         rsi_val = rsi(close).iloc[-1]
