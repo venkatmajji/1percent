@@ -1,0 +1,43 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+venv/
+.env/
+.env.*
+
+# Streamlit secrets
+.streamlit/secrets.toml
+
+# OS-specific system files
+.DS_Store
+Thumbs.db
+
+# Editor/IDE config folders
+.vscode/
+.idea/
+
+# Build/dist folders
+build/
+dist/
+*.egg-info/
+pip-wheel-metadata/
+
+# Logs, temp files, caches
+*.log
+*.tmp
+*.bak
+*.cache/
+
+# Test, coverage, and notebook checkpoints
+.coverage
+htmlcov/
+.pytest_cache/
+.tox/
+.nox/
+.ipynb_checkpoints
+
+# C extensions
+*.so
