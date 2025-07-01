@@ -79,7 +79,8 @@ def screen_stocks(
 
     for ticker in tickers:
         try:
-            data = yf.download(ticker, start=start, end=end, interval="1d", progress=False)
+            # data = yf.download(ticker, start=start, end=end, interval="1d", progress=False)
+            data = yf.download(ticker, period="3mo", interval="1d", progress=False)
         except Exception as exc:
             st.warning(f"⚠️ Data fetch error for {ticker}: {exc}")
             continue
