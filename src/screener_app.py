@@ -1,11 +1,14 @@
-# screener_app.py – 1% Upside Daily Stock Screener (debug version)
+# screener_app.py – 1% Upside Daily Stock Screener (debug v2)
 """
 Streamlit application that screens tickers for potential ≥1% intraday upside
 moves. Thresholds are managed via `.streamlit/secrets.toml` so they can be
 changed in production without code edits.
 
-This version prints thresholds up‑front and logs each ticker’s indicator values
-so you can verify the screener logic when nothing is returned.
+This version:
+• uses `period="3mo"` for reliable yfinance pulls
+• force‑casts every flag to a pure Python `bool` to avoid ambiguous pandas
+  truth‑value errors
+• prints thresholds and per‑ticker diagnostics for debugging
 
 Run locally:
     streamlit run src/screener_app.py
@@ -16,10 +19,9 @@ from __future__ import annotations
 import streamlit as st
 import yfinance as yf
 import pandas as pd
-from datetime import datetime, timedelta
 
 # ──────────────────────────────────────────────────────────────────────────────
-# 🔐  Load thresholds from Streamlit secrets (fail‑fast if missing)
+# 🔐  Load thresholds from Streamlit secrets
 # ──────────────────────────────────────────────────────────────────────────────
 try:
     ATR_PCT_THRESHOLD = float(st.secrets["atr_pct_threshold"])
@@ -27,11 +29,11 @@ try:
     UP_PCT_DAYS = float(st.secrets["up_pct_days"])
     DEFAULT_MIN_SCORE = int(st.secrets["min_score"])
 except KeyError as exc:
-    st.error(f"Missing key in secrets.toml → {exc}. Please add it and restart.")
+    st.error(f"Missing key in secrets.toml → {exc}")
     st.stop()
 
 # ──────────────────────────────────────────────────────────────────────────────
-# 📐  Indicator helper functions (pure‑pandas, no third‑party deps)
+# 📐  Indicator helpers
 # ──────────────────────────────────────────────────────────────────────────────
 
 def ema(series: pd.Series, span: int) -> pd.Series:
@@ -62,7 +64,7 @@ def atr(df: pd.DataFrame, window: int = 14) -> pd.Series:
     return tr.rolling(window).mean()
 
 # ──────────────────────────────────────────────────────────────────────────────
-# 🔍  Core screener – ALWAYS returns a DataFrame (may be empty)
+# 🔍  Screener core – returns DataFrame always
 # ──────────────────────────────────────────────────────────────────────────────
 
 def screen_stocks(
@@ -70,22 +72,18 @@ def screen_stocks(
     atr_pct_threshold: float,
     vol_mult: float,
     up_pct_days: float,
-) -> pd.DataFrame:
-    """Screen tickers and return DataFrame with indicator columns."""
-
-    results: list[dict] = []
-    end = datetime.utcnow()
-    start = end - timedelta(days=60)  # 2 months daily bars
+):
+    results = []
 
     for ticker in tickers:
         try:
-            # data = yf.download(ticker, start=start, end=end, interval="1d", progress=False)
             data = yf.download(ticker, period="3mo", interval="1d", progress=False)
         except Exception as exc:
-            st.warning(f"⚠️ Data fetch error for {ticker}: {exc}")
+            st.warning(f"⚠️ {ticker}: data fetch error – {exc}")
             continue
 
         if data.empty or len(data) < 50:
+            st.warning(f"⚠️ {ticker}: no/insufficient data returned")
             continue
 
         close = data["Close"]
@@ -93,25 +91,27 @@ def screen_stocks(
         ema200 = ema(close, 200).iloc[-1]
         rsi_val = rsi(close).iloc[-1]
         macd_line, signal_line = macd(close)
-        macd_val, signal_val = macd_line.iloc[-1], signal_line.iloc[-1]
+        macd_val = macd_line.iloc[-1]
+        signal_val = signal_line.iloc[-1]
         atr_val = atr(data).iloc[-1]
         atr_pct = atr_val / close.iloc[-1]
         vol_ratio = data["Volume"].iloc[-1] / data["Volume"].rolling(20).mean().iloc[-1]
         pct_up_days = (close.pct_change() > 0.01).tail(20).sum() / 20
 
-        flags = [
-            close.iloc[-1] > ema50 and ema50 > ema200,
-            rsi_val > 55,
-            macd_val > signal_val,
-            vol_ratio > vol_mult,
-            pct_up_days >= up_pct_days,
-            atr_pct >= atr_pct_threshold,
-        ]
+        # Convert every criterion to a pure bool to avoid pandas ambiguity
+        c_trend = bool((close.iloc[-1] > ema50) and (ema50 > ema200))
+        c_rsi = bool(rsi_val > 55)
+        c_macd = bool(macd_val > signal_val)
+        c_vol = bool(vol_ratio > vol_mult)
+        c_up = bool(pct_up_days >= up_pct_days)
+        c_atr = bool(atr_pct >= atr_pct_threshold)
+
+        score = sum([c_trend, c_rsi, c_macd, c_vol, c_up, c_atr])
 
         results.append({
             "Ticker": ticker,
             "Price": round(close.iloc[-1], 2),
-            "Score": int(sum(flags)),
+            "Score": score,
             "RSI": round(rsi_val, 1),
             "Vol×20": round(vol_ratio, 2),
             "%Up1%(20d)": f"{pct_up_days*100:.0f}%",
@@ -121,41 +121,39 @@ def screen_stocks(
     return pd.DataFrame(results)
 
 # ──────────────────────────────────────────────────────────────────────────────
-# 🖥️  Streamlit UI
+# 🖥️  Streamlit UI
 # ──────────────────────────────────────────────────────────────────────────────
 
 st.set_page_config(page_title="1% Upside Screener", layout="wide")
-st.title("🚀 1% Upside Daily Stock Screener (MVP · Debug)")
+st.title("🚀 1% Upside Daily Stock Screener (Debug v2)")
 
 st.sidebar.header("Settings")
 
 def_tickers = "AAPL,MSFT,NVDA,AMZN,GOOGL,TSLA,META,AMD,NFLX,AVGO"
-user_tickers = st.sidebar.text_area("Tickers (comma‑separated)", value=def_tickers)
+user_tickers = st.sidebar.text_area("Tickers (comma-separated)", value=def_tickers)
 
 tickers = [t.strip().upper() for t in user_tickers.split(",") if t.strip()]
 min_score = st.sidebar.slider("Minimum Score", 0, 6, DEFAULT_MIN_SCORE)
 
 if st.sidebar.button("Run Screener"):
-    # Print thresholds so user sees what is being applied
-    st.write("### ▶️ Using thresholds:")
-    st.write(f"• ATR% ≥ {ATR_PCT_THRESHOLD*100:.2f}%")
-    st.write(f"• Volume Multiplier > {VOLUME_MULT}× 20‑day avg")
-    st.write(f"• Consistency ≥ {UP_PCT_DAYS*100:.0f}% of last 20 days with +1% close")
-    st.write(f"• Minimum score to display: {min_score}\n")
+    # Present thresholds
+    st.write("### ▶️ Current thresholds")
+    st.write(f"• ATR% ≥ {ATR_PCT_THRESHOLD*100:.2f}%")
+    st.write(f"• Volume > {VOLUME_MULT}× 20‑day avg")
+    st.write(f"• ≥ {UP_PCT_DAYS*100:.0f}% of last 20 days closed +1%")
+    st.write(f"• Displaying results with Score ≥ {min_score}\n")
 
-    # Run screener
-    with st.spinner("Running screener …"):
+    with st.spinner("Screening …"):
         df = screen_stocks(tickers, ATR_PCT_THRESHOLD, VOLUME_MULT, UP_PCT_DAYS)
 
-    # Show each ticker’s diagnostic values
     if df.empty:
-        st.warning("No data returned – check tickers or API connectivity.")
+        st.warning("No data returned – verify tickers/API connectivity.")
     else:
-        st.write("### 🧪 Candidate Diagnostics:")
-        for _, row in df.iterrows():
+        st.write("### 🧪 Diagnostic values")
+        for _, r in df.iterrows():
             st.write(
-                f"{row['Ticker']}: Price ${row['Price']}, Score {row['Score']}, "
-                f"RSI {row['RSI']}, Vol×20 {row['Vol×20']}, %Up1% {row['%Up1%(20d)']}, ATR% {row['ATR%']}"
+                f"{r['Ticker']}: Price ${r['Price']}, Score {r['Score']}, "
+                f"RSI {r['RSI']}, Vol×20 {r['Vol×20']}, %Up1% {r['%Up1%(20d)']}, ATR% {r['ATR%']}"
             )
 
         top_df = df[df["Score"] >= min_score]
@@ -165,4 +163,4 @@ if st.sidebar.button("Run Screener"):
             st.subheader(f"Top Candidates (Score ≥ {min_score})")
             st.dataframe(top_df.head(5), use_container_width=True)
 
-st.caption("💡 Thresholds managed via `secrets.toml` · Debug information printed for every run.")
+st.caption("💡 Thresholds managed via `secrets.toml` · Debug v2")
