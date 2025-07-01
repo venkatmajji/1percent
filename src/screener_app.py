@@ -43,10 +43,11 @@ if st.sidebar.button("Run Screener"):
             VOLUME_MULT,
             UP_PCT_DAYS
         )
+        
         if df is None or df.empty:
-    st.warning("No screener results available — check ticker list or API connection.")
+            st.warning("No screener results available — check ticker list or API connection.")
         else:
-    top_df = df[df["Score"] >= min_score].head(5)
+            top_df = df[df["Score"] >= min_score].head(5)
     
 
     st.subheader(f"Top Candidates (Score ≥ {min_score})")
