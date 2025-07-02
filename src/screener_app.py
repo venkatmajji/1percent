@@ -1,16 +1,8 @@
-# screener_app.py – 1% Upside Daily Stock Screener (debug v6)
+# screener_app.py – 1% Upside Daily Stock Screener (Scalar‑Safe v7)
 """
-Streamlit screener that flags stocks likely to gain ≥ 1 % intraday.
-
-v6 **(final scalar‑safe fix)**
-────────────────────────────
-* Converts every numeric indicator to a plain Python `float` **before** any
-  comparison, wiping out the lingering pandas *Series ambiguity* error.
-* Keeps diagnostics and threshold display.
-* Uses `period="3mo"` and `auto_adjust=False` for stable yfinance pulls.
-
-Run:
-    streamlit run src/screener_app.py
+Streamlit app that identifies tickers likely to rise ≥1 % in a day. All numeric
+comparisons now use `.iloc[-1]` for Series‑safe scalar extraction, eliminating
+any `DataFrame._get_value()` errors.
 """
 
 from __future__ import annotations
@@ -19,7 +11,7 @@ import streamlit as st
 import yfinance as yf
 import pandas as pd
 
-# ─── Thresholds from secrets ─────────────────────────────────────────────────
+# ──────────────────── Load thresholds ────────────────────
 try:
     ATR_PCT_THRESHOLD = float(st.secrets["atr_pct_threshold"])
     VOLUME_MULT = float(st.secrets["volume_mult"])
@@ -29,7 +21,7 @@ except KeyError as exc:
     st.error(f"Missing key in secrets.toml → {exc}")
     st.stop()
 
-# ─── Indicator helpers ───────────────────────────────────────────────────────
+# ──────────────────── Indicator helpers ────────────────────
 
 def ema(series: pd.Series, span: int) -> pd.Series:
     return series.ewm(span=span, adjust=False).mean()
@@ -59,33 +51,34 @@ def atr(df: pd.DataFrame, window: int = 14) -> pd.Series:
     ], axis=1).max(axis=1)
     return tr.rolling(window).mean()
 
-# ─── Screener core ───────────────────────────────────────────────────────────
+# ──────────────────── Screener core ────────────────────
 
-def screen_stocks(tickers: list[str]) -> pd.DataFrame:
+def screen_stocks(symbols: list[str]) -> pd.DataFrame:
     rows = []
-    for tk in tickers:
+    for sym in symbols:
         try:
-            df = yf.download(tk, period="3mo", interval="1d", auto_adjust=False, progress=False)
-        except Exception as e:
-            st.warning(f"⚠️ {tk}: fetch error {e}")
+            df = yf.download(sym, period="3mo", interval="1d", auto_adjust=False, progress=False)
+        except Exception as err:
+            st.warning(f"⚠️ {sym}: fetch error – {err}")
             continue
         if df.empty or len(df) < 50:
-            st.warning(f"⚠️ {tk}: not enough data")
+            st.warning(f"⚠️ {sym}: insufficient data")
             continue
 
-        close_series = df["Close"].dropna()
-        close_val   = float(close_series.iat[-1])
-        ema50_val   = float(ema(close_series, 50).iat[-1])
-        ema200_val  = float(ema(close_series, 200).iat[-1])
-        rsi_val     = float(rsi(close_series).iat[-1])
-        macd_line, signal_line = macd(close_series)
-        macd_val    = float(macd_line.iat[-1])
-        signal_val  = float(signal_line.iat[-1])
-        atr_pct_val = float(atr(df).iat[-1] / close_val)
-        vol_ratio   = float(df["Volume"].iat[-1] / df["Volume"].rolling(20).mean().iat[-1])
-        pct_up_val  = float((close_series.pct_change() > 0.01).tail(20).sum() / 20)
+        close_ser = df["Close"].dropna()
+        vol_ser   = df["Volume"].dropna()
 
-        # Boolean flags – all scalar comparisons now
+        close_val   = float(close_ser.iloc[-1])
+        ema50_val   = float(ema(close_ser, 50).iloc[-1])
+        ema200_val  = float(ema(close_ser, 200).iloc[-1])
+        rsi_val     = float(rsi(close_ser).iloc[-1])
+        macd_line, signal_line = macd(close_ser)
+        macd_val    = float(macd_line.iloc[-1])
+        signal_val  = float(signal_line.iloc[-1])
+        atr_pct_val = float(atr(df).iloc[-1] / close_val)
+        vol_ratio   = float(vol_ser.iloc[-1] / vol_ser.rolling(20).mean().iloc[-1])
+        pct_up_val  = float((close_ser.pct_change() > 0.01).tail(20).sum() / 20)
+
         f_trend = (close_val > ema50_val) and (ema50_val > ema200_val)
         f_rsi   = rsi_val > 55
         f_macd  = macd_val > signal_val
@@ -96,7 +89,7 @@ def screen_stocks(tickers: list[str]) -> pd.DataFrame:
         score = int(f_trend + f_rsi + f_macd + f_vol + f_up + f_atr)
 
         rows.append({
-            "Ticker": tk,
+            "Ticker": sym,
             "Price": round(close_val, 2),
             "Score": score,
             "RSI": round(rsi_val, 1),
@@ -104,24 +97,24 @@ def screen_stocks(tickers: list[str]) -> pd.DataFrame:
             "%Up1%(20d)": f"{pct_up_val*100:.0f}%",
             "ATR%": f"{atr_pct_val*100:.2f}%",
         })
+
     return pd.DataFrame(rows)
 
-# ─── Streamlit UI ─────────────────────────────────────────────────────────────
+# ──────────────────── Streamlit UI ────────────────────
 
 st.set_page_config(page_title="1% Upside Screener", layout="wide")
-st.title("🚀 1% Upside Daily Stock Screener (Debug v6)")
+st.title("🚀 1% Upside Daily Stock Screener — Scalar‑Safe v7")
 
 st.sidebar.header("Settings")
-
 def_tickers = "AAPL,MSFT,NVDA,AMZN,GOOGL,TSLA,META,AMD,NFLX,AVGO"
 user_tickers = st.sidebar.text_area("Tickers (comma-separated)", value=def_tickers)
-
-symbols = [s.strip().upper() for s in user_tickers.split(",") if s.strip()]
+symbols = [s.strip().upper() for s in user_tickers.split(',') if s.strip()]
 min_score = st.sidebar.slider("Minimum Score", 0, 6, DEFAULT_MIN_SCORE)
 
 if st.sidebar.button("Run Screener"):
-    st.write("### ▶️ Thresholds in effect")
-    st.write(f"• ATR% ≥ {ATR_PCT_THRESHOLD*100:.2f}%  • Volume > {VOLUME_MULT}×  • %UpDays ≥ {UP_PCT_DAYS*100:.0f}%  • Min Score {min_score}")
+    st.write(
+        f"### ▶️ Thresholds — ATR% ≥ {ATR_PCT_THRESHOLD*100:.2f} | Volume > {VOLUME_MULT}× | %UpDays ≥ {UP_PCT_DAYS*100:.0f}% | MinScore {min_score}"
+    )
 
     with st.spinner("Screening …"):
         results_df = screen_stocks(symbols)
@@ -131,7 +124,10 @@ if st.sidebar.button("Run Screener"):
     else:
         st.write("### 🧪 Diagnostics")
         for _, r in results_df.iterrows():
-            st.write(f"{r.Ticker}: Price ${r.Price}, Score {r.Score}, RSI {r.RSI}, Vol×20 {r['Vol×20']}, %Up1% {r['%Up1%(20d)']}, ATR% {r['ATR%']}")
+            st.write(
+                f"{r['Ticker']}: Price ${r['Price']}, Score {r['Score']}, RSI {r['RSI']}, "
+                f"Vol×20 {r['Vol×20']}, %Up1% {r['%Up1%(20d)']}, ATR% {r['ATR%']}"
+            )
 
         top_df = results_df[results_df.Score >= min_score]
         if top_df.empty:
@@ -140,4 +136,4 @@ if st.sidebar.button("Run Screener"):
             st.subheader(f"Top Candidates (Score ≥ {min_score})")
             st.dataframe(top_df.head(5), use_container_width=True)
 
-st.caption("Debug v6 – fully scalar comparisons; Series ambiguity removed")
+st.caption("v7 — All scalars via .iloc[-1]; no Series ambiguity errors.")
